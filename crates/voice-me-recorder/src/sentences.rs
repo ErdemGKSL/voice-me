@@ -242,8 +242,14 @@ mod tests {
         assert_eq!(ids.len(), all.len(), "ids are unique across both lists");
         let shorts = all[..8].iter().filter(|s| s.id.starts_with('k')).count();
         assert_eq!(shorts, 2, "one short line after every three long ones");
+        // Ids 00001-04999 are the hand-picked diverse sentences, the
+        // templated ones follow: coverage order must still beat the
+        // templates' own list order, and show the diverse ones first.
         let ordered = words(&all[..500]).len();
-        let sequential = words(&parse(crate::BUNDLED_SENTENCES)[..500]).len();
-        assert!(ordered > sequential, "{ordered} words in the first 500 vs {sequential} in list order");
+        let templated = words(&parse(crate::BUNDLED_SENTENCES)[4_999..5_499]).len();
+        assert!(ordered > templated, "{ordered} words in the first 500 vs {templated} in template order");
+        let long: Vec<&Sentence> = all.iter().filter(|s| !s.id.starts_with('k')).take(4_999).collect();
+        let diverse = long.iter().filter(|s| s.id.as_str() <= "04999").count();
+        assert!(diverse * 10 >= long.len() * 9, "{diverse} of the first 4 999 long prompts are the diverse ones");
     }
 }
