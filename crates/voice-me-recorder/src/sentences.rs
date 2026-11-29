@@ -38,6 +38,13 @@ pub fn parse(csv: &str) -> Vec<Sentence> {
         .collect()
 }
 
+/// The first position from `from` on, wrapping around once, whose id is not
+/// `recorded`: "the next sentence still to read". `None` when every one is.
+pub fn next_unrecorded(ids: &[&str], from: usize, recorded: impl Fn(&str) -> bool) -> Option<usize> {
+    let from = from.min(ids.len());
+    (from..ids.len()).chain(0..from).find(|&i| !recorded(ids[i]))
+}
+
 /// The sentences in an order that teaches the most first: each pick is the
 /// one adding the most not-yet-seen words (weight 3) and letter pairs inside
 /// or at the edges of words (weight 1) *per character*, so the longest lines
@@ -159,6 +166,18 @@ mod tests {
                 Sentence { id: "00003".into(), text: "İyi kalpli".into() },
             ]
         );
+    }
+
+    #[test]
+    fn the_next_sentence_to_read_wraps_around_once() {
+        let ids = ["a", "b", "c", "d"];
+        let done = |set: &'static [&'static str]| move |id: &str| set.contains(&id);
+        assert_eq!(next_unrecorded(&ids, 0, done(&[])), Some(0));
+        assert_eq!(next_unrecorded(&ids, 1, done(&["b", "c"])), Some(3));
+        assert_eq!(next_unrecorded(&ids, 3, done(&["d"])), Some(0), "wraps to the start");
+        assert_eq!(next_unrecorded(&ids, 9, done(&["a"])), Some(1), "past the end starts over");
+        assert_eq!(next_unrecorded(&ids, 2, done(&["a", "b", "c", "d"])), None);
+        assert_eq!(next_unrecorded(&[], 0, done(&[])), None);
     }
 
     #[test]

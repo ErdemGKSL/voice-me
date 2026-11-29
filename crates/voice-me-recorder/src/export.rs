@@ -59,6 +59,23 @@ pub enum Kind {
     Backup { next_id: String },
 }
 
+/// The file name a zip of `count` recordings gets:
+/// `voice-me-dataset-<speaker>-<count>.zip`, or `voice-me-backup-…` for a
+/// backup. The Android recorder names its zips the same way.
+pub fn zip_name(speaker: &str, count: usize, kind: &Kind) -> String {
+    let prefix = match kind {
+        Kind::Training => "voice-me-dataset",
+        Kind::Backup { .. } => "voice-me-backup",
+    };
+    format!("{prefix}-{}-{count}.zip", slug(speaker))
+}
+
+/// How many sentences in `sentences` have a recording: the count an export
+/// would hold, so the save dialog can suggest [`zip_name`] before it runs.
+pub fn exportable(session: &Session, sentences: &[Sentence]) -> usize {
+    sentences.iter().filter(|s| session.wav_path(&s.id).is_file()).count()
+}
+
 /// Write the training zip of every sentence in `sentences` that has a
 /// recording in `session`, into `out_dir`.
 pub fn export_zip(
@@ -66,7 +83,7 @@ pub fn export_zip(
     sentences: &[Sentence],
     out_dir: &Path,
 ) -> Result<Summary, String> {
-    write_zip(session, sentences, out_dir, Kind::Training)
+    write_zip(session, sentences, Destination::Folder(out_dir), Kind::Training)
 }
 
 /// Write the zip to move the work to another PC; see [`Kind::Backup`].
@@ -76,7 +93,30 @@ pub fn export_backup(
     out_dir: &Path,
     next_id: &str,
 ) -> Result<Summary, String> {
-    write_zip(session, sentences, out_dir, Kind::Backup { next_id: next_id.to_string() })
+    write_zip(
+        session,
+        sentences,
+        Destination::Folder(out_dir),
+        Kind::Backup { next_id: next_id.to_string() },
+    )
+}
+
+/// Write the zip of `kind` to exactly `path`, the file the user picked in
+/// a save dialog.
+pub fn export_to(
+    session: &Session,
+    sentences: &[Sentence],
+    path: &Path,
+    kind: Kind,
+) -> Result<Summary, String> {
+    write_zip(session, sentences, Destination::File(path), kind)
+}
+
+/// Where [`write_zip`] puts the zip.
+enum Destination<'a> {
+    /// This folder, under [`zip_name`].
+    Folder(&'a Path),
+    File(&'a Path),
 }
 
 /// What [`import_zip`] brought in.
@@ -152,7 +192,7 @@ pub fn import_zip(session: &Session, zip_path: &Path) -> Result<Imported, String
 fn write_zip(
     session: &Session,
     sentences: &[Sentence],
-    out_dir: &Path,
+    destination: Destination<'_>,
     kind: Kind,
 ) -> Result<Summary, String> {
     let speaker = session.speaker();
@@ -174,12 +214,13 @@ fn write_zip(
         return Err("there is nothing recorded to export yet".to_string());
     }
 
-    std::fs::create_dir_all(out_dir).map_err(|e| format!("could not create the export folder: {e}"))?;
-    let prefix = match kind {
-        Kind::Training => "voice-me-dataset",
-        Kind::Backup { .. } => "voice-me-backup",
+    let path = match destination {
+        Destination::Folder(out_dir) => out_dir.join(zip_name(&speaker, files.len(), &kind)),
+        Destination::File(path) => path.to_path_buf(),
     };
-    let path = out_dir.join(format!("{prefix}-{}-{}.zip", slug(&speaker), files.len()));
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| format!("could not create the export folder: {e}"))?;
+    }
     let manifest = serde_json::json!({
         "format": 1,
         "sample_rate": TARGET_RATE,
@@ -297,6 +338,28 @@ mod tests {
         let imported = import_zip(&third, &training.path).unwrap();
         assert_eq!((imported.added, imported.next_id), (2, None));
         assert!(import_zip(&third, &dir.path().join("missing.zip")).is_err());
+    }
+
+    #[test]
+    fn a_zip_can_be_written_where_the_user_picked() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = Session::open(dir.path().join("s")).unwrap();
+        session.set_speaker("erdem").unwrap();
+        session.save("1", &wav(1.0, TARGET_RATE)).unwrap();
+        let sentences = ["1", "2"]
+            .map(|id| Sentence { id: id.into(), text: format!("metin {id}") })
+            .to_vec();
+        assert_eq!(exportable(&session, &sentences), 1);
+        let kind = Kind::Backup { next_id: "2".into() };
+        assert_eq!(zip_name(&session.speaker(), 1, &kind), "voice-me-backup-erdem-1.zip");
+        assert_eq!(zip_name("", 3, &Kind::Training), "voice-me-dataset-speaker-3.zip");
+
+        let picked = dir.path().join("drive/elsewhere.zip");
+        let summary = export_to(&session, &sentences, &picked, kind).unwrap();
+        assert_eq!((summary.path.as_path(), summary.count), (picked.as_path(), 1));
+        let there = Session::open(dir.path().join("there")).unwrap();
+        let imported = import_zip(&there, &picked).unwrap();
+        assert_eq!((imported.added, imported.next_id.as_deref()), (1, Some("2")));
     }
 
     #[test]
