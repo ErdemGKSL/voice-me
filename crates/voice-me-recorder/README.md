@@ -5,10 +5,10 @@ A second executable (`voice-me-recorder`) that records a training dataset for a 
 It is the desktop twin of the Android recorder (`android-recorder/`): the same audio processing and the same zips, so a session moves freely between phones and PCs. The phone app's `sentences.csv` still holds the earlier list; until it is regenerated (the `dump_bundled_order` command in its README), sentences `00001`–`04999` read differently on the two apps. It runs on Linux (X11 and Wayland), Windows and macOS.
 
 ```text
-cargo run --release --manifest-path crates/voice-me-recorder/Cargo.toml -- [--dir <folder>] [--sentences <id|text csv>] [--import <zip>]
+cargo run --release -p voice-me-recorder -- [--dir <folder>] [--sentences <id|text csv>] [--import <zip>]
 ```
 
-The UI is GPUI Kit's components on **gpui-fast** (longbridge's GPUI with faster rendering and layout), selected with gpui-kit 0.11's `gpui-fast` feature. gpui-fast's GPUI 0.3.14 crates cannot share one `Cargo.lock` with the GPUI 0.3.6 the main app's gpui-kit 0.6 locks (Cargo allows one 0.3.x per lockfile), so this crate is **its own workspace**: the root `Cargo.toml` excludes it, and it has its own `Cargo.lock`, `target/` and the same fat-LTO release profile. Use `--manifest-path` (or `cd` here) for `cargo build`, `check` and `test`.
+The UI is GPUI Kit's components on **gpui-fast** (longbridge's GPUI with faster rendering and layout), selected with gpui-kit 0.11's `gpui-fast` feature — the same gpui-kit the main app uses, taken from the workspace. It is a member of the root workspace: one `Cargo.lock`, one `target/`, the root fat-LTO release profile; build, check and test it with `-p voice-me-recorder`.
 
 - The prompts are **embedded in the binary**: 20 000 Turkish sentences (`assets/sentences-tr-20000.csv`; ids `00001`–`04999` are the 4 999 hand-picked diverse sentences of `notebooks/colab/diverse/divers.txt`, `05000`–`20000` the templated ones) plus 248 short phrases, questions and exclamations (`assets/sentences-tr-short.csv`). `--sentences <csv>` replaces them.
 - They are shown in **coverage order**, not list order: the sentence adding the most unseen words and letter pairs comes first, so the first 1 000–2 000 takes cover the most language (the 20 000 lines come from templates and share only ~540 distinct words). One short line follows every three long ones, so short utterances, questions and exclamations are in the first takes. The order is deterministic; recordings are keyed by sentence id, so it never loses work.

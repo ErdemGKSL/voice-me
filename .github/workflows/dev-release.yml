@@ -73,7 +73,9 @@ jobs:
             libxi-dev \
             libxrandr-dev \
             libssl-dev
-      - run: cargo build --release --locked -p voice-me-app --target "$TARGET"
+      # The app and the voice recorder share one workspace and one gpui-kit,
+      # so one job builds both and compiles their dependencies once.
+      - run: cargo build --release --locked -p voice-me-app -p voice-me-recorder --target "$TARGET"
       - name: Package
         run: |
           name="voice-me-$TARGET"
@@ -81,10 +83,20 @@ jobs:
           cp "target/$TARGET/release/voice-me" README.md "dist/$name/"
           strip "dist/$name/voice-me"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
+          name="voice-me-recorder-$TARGET"
+          mkdir -p "dist/$name"
+          cp "target/$TARGET/release/voice-me-recorder" crates/voice-me-recorder/README.md "dist/$name/"
+          strip "dist/$name/voice-me-recorder"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
       - uses: actions/upload-artifact@v4
         with:
           name: voice-me-linux
-          path: dist/*.tar.gz
+          path: dist/voice-me-x86_64-*.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voice-me-recorder-linux
+          path: dist/voice-me-recorder-*.tar.gz
           if-no-files-found: error
 
   build-windows:
@@ -98,7 +110,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: dev-release
-      - run: cargo build --release --locked -p voice-me-app --target $env:TARGET
+      - run: cargo build --release --locked -p voice-me-app -p voice-me-recorder --target $env:TARGET
       - name: Package
         shell: pwsh
         run: |
@@ -106,85 +118,23 @@ jobs:
           New-Item -ItemType Directory -Force -Path "dist/$name" | Out-Null
           Copy-Item "target/$env:TARGET/release/voice-me.exe", "README.md" "dist/$name/"
           Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: voice-me-windows
-          path: dist/*.zip
-          if-no-files-found: error
-
-  # The voice recorder is its own Cargo workspace (it needs gpui-kit 0.11 on
-  # gpui-fast, which cannot share a lockfile with the app's gpui-kit 0.6), so
-  # it builds with --manifest-path and its binaries land in its own target/.
-  build-recorder-linux:
-    needs: meta
-    runs-on: ubuntu-22.04
-    env:
-      TARGET: x86_64-unknown-linux-gnu
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: dev-release-recorder
-          workspaces: crates/voice-me-recorder
-      - name: Install native build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            pkg-config \
-            libasound2-dev \
-            libfontconfig1-dev \
-            libxkbcommon-dev \
-            libxkbcommon-x11-dev \
-            libwayland-dev \
-            libx11-dev \
-            libxcb1-dev \
-            libxcursor-dev \
-            libxi-dev \
-            libxrandr-dev \
-            libssl-dev
-      - run: cargo build --release --locked --manifest-path crates/voice-me-recorder/Cargo.toml --target "$TARGET"
-      - name: Package
-        run: |
-          name="voice-me-recorder-$TARGET"
-          mkdir -p "dist/$name"
-          cp "crates/voice-me-recorder/target/$TARGET/release/voice-me-recorder" crates/voice-me-recorder/README.md "dist/$name/"
-          strip "dist/$name/voice-me-recorder"
-          tar -C dist -czf "dist/$name.tar.gz" "$name"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: voice-me-recorder-linux
-          path: dist/*.tar.gz
-          if-no-files-found: error
-
-  build-recorder-windows:
-    needs: meta
-    runs-on: windows-latest
-    env:
-      TARGET: x86_64-pc-windows-msvc
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: dev-release-recorder
-          workspaces: crates/voice-me-recorder
-      - run: cargo build --release --locked --manifest-path crates/voice-me-recorder/Cargo.toml --target $env:TARGET
-      - name: Package
-        shell: pwsh
-        run: |
           $name = "voice-me-recorder-$env:TARGET"
           New-Item -ItemType Directory -Force -Path "dist/$name" | Out-Null
-          Copy-Item "crates/voice-me-recorder/target/$env:TARGET/release/voice-me-recorder.exe", "crates/voice-me-recorder/README.md" "dist/$name/"
+          Copy-Item "target/$env:TARGET/release/voice-me-recorder.exe", "crates/voice-me-recorder/README.md" "dist/$name/"
           Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
       - uses: actions/upload-artifact@v4
         with:
+          name: voice-me-windows
+          path: dist/voice-me-x86_64-*.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
           name: voice-me-recorder-windows
-          path: dist/*.zip
+          path: dist/voice-me-recorder-*.zip
           if-no-files-found: error
 
   release:
-    needs: [meta, build-linux, build-windows, build-recorder-linux, build-recorder-windows]
+    needs: [meta, build-linux, build-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write

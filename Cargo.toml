@@ -22,13 +22,10 @@ members = [
   "crates/voice-me-tts-piper",
   "crates/voice-me-deps",
   "crates/voice-me-tests",
+  # The desktop recorder: a second binary on the same gpui-kit as the app.
+  "crates/voice-me-recorder",
 ]
 default-members = ["crates/voice-me-app"]
-# The desktop recorder is its own workspace: it is built on gpui-fast
-# (gpui-kit 0.11's `gpui-fast` feature), whose gpui 0.3.14 crates cannot sit
-# in one Cargo.lock with the gpui 0.3.6 that gpui-kit 0.6 (the app) locks.
-# Build it with `cargo build --manifest-path crates/voice-me-recorder/Cargo.toml`.
-exclude = ["crates/voice-me-recorder"]
 
 [workspace.package]
 edition = "2024"
