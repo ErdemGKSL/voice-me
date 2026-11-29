@@ -4,41 +4,38 @@
 //! actions. Native backends only receive immutable, platform-neutral snapshots;
 //! they never retain or access [`gpui::App`].
 //!
-//! Select exactly one UI dependency: `gpui` (the default) for upstream GPUI,
-//! `gpui-kit` for GPUI Kit's `gpui-pre` types, or `gpui-ce` for GPUI Community
-//! Edition. Disable default features when selecting either alternative.
+//! Select exactly one UI dependency: `gpui-kit` for GPUI Kit's `gpui-pre`
+//! types, or `gpui-fast` for GPUI Kit's GPUI Fast types.
 
-#[cfg(any(
-    all(feature = "gpui", feature = "gpui-kit"),
-    all(feature = "gpui", feature = "gpui-ce"),
-    all(feature = "gpui-kit", feature = "gpui-ce"),
-))]
-compile_error!(
-    "features `gpui`, `gpui-kit`, and `gpui-ce` are mutually exclusive; use default-features = false and select exactly one backend"
-);
+// voice-me vendors gpui-tray 0.1.4 to add a GPUI Fast backend (`gpui-fast`):
+// upstream only offers `gpui` (Zed), `gpui-kit` (gpui-pre) and `gpui-ce`.
+// The upstream `gpui` and `gpui-ce` backends are dropped here because they
+// pull a pinned Zed git dependency; the code below is otherwise unchanged.
+#[cfg(all(feature = "gpui-kit", feature = "gpui-fast"))]
+compile_error!("features `gpui-kit` and `gpui-fast` are mutually exclusive; select exactly one backend");
 
-#[cfg(not(any(feature = "gpui", feature = "gpui-kit", feature = "gpui-ce")))]
-compile_error!("enable exactly one of the `gpui`, `gpui-kit`, or `gpui-ce` features");
+#[cfg(not(any(feature = "gpui-kit", feature = "gpui-fast")))]
+compile_error!("enable exactly one of the `gpui-kit` or `gpui-fast` features");
 
-#[cfg(all(feature = "gpui-ce", not(any(feature = "gpui", feature = "gpui-kit"))))]
-extern crate gpui_ce_backend as gpui;
-#[cfg(all(feature = "gpui-kit", not(feature = "gpui")))]
+#[cfg(all(feature = "gpui-kit", not(feature = "gpui-fast")))]
 extern crate gpui_kit_backend as gpui;
+#[cfg(all(feature = "gpui-fast", not(feature = "gpui-kit")))]
+extern crate gpui_fast_backend as gpui;
 
-#[cfg(any(feature = "gpui", feature = "gpui-kit", feature = "gpui-ce"))]
+#[cfg(any(feature = "gpui-kit", feature = "gpui-fast"))]
 mod backend;
-#[cfg(any(feature = "gpui", feature = "gpui-kit", feature = "gpui-ce"))]
+#[cfg(any(feature = "gpui-kit", feature = "gpui-fast"))]
 mod error;
-#[cfg(any(feature = "gpui", feature = "gpui-kit", feature = "gpui-ce"))]
+#[cfg(any(feature = "gpui-kit", feature = "gpui-fast"))]
 mod icon;
-#[cfg(any(feature = "gpui", feature = "gpui-kit", feature = "gpui-ce"))]
+#[cfg(any(feature = "gpui-kit", feature = "gpui-fast"))]
 mod menu;
-#[cfg(any(feature = "gpui", feature = "gpui-kit", feature = "gpui-ce"))]
+#[cfg(any(feature = "gpui-kit", feature = "gpui-fast"))]
 mod tray;
 
-#[cfg(any(feature = "gpui", feature = "gpui-kit", feature = "gpui-ce"))]
+#[cfg(any(feature = "gpui-kit", feature = "gpui-fast"))]
 pub use error::{Error, Result};
-#[cfg(any(feature = "gpui", feature = "gpui-kit", feature = "gpui-ce"))]
+#[cfg(any(feature = "gpui-kit", feature = "gpui-fast"))]
 pub use icon::Icon;
-#[cfg(any(feature = "gpui", feature = "gpui-kit", feature = "gpui-ce"))]
+#[cfg(any(feature = "gpui-kit", feature = "gpui-fast"))]
 pub use tray::{Tray, TrayBuilder};

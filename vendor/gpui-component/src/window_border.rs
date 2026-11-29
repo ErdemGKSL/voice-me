@@ -42,6 +42,52 @@ fn corner_radii(radius: Pixels, decorations: Decorations) -> Corners<Pixels> {
     }
 }
 
+/// voice-me patch: the windows that opted out of the client-side border.
+///
+/// gpui-component 0.6 had `Root::bordered(false)` for surfaces that draw their
+/// own edge (layer-shell bars, borderless popups); 0.11 always wraps a
+/// client-decorated window in [`WindowBorder`]. [`set_window_border`] brings the
+/// opt-out back, per window, without touching the Root API in `gpui-base`.
+#[derive(Default)]
+struct BorderlessWindows {
+    windows: std::collections::HashSet<gpui::WindowId>,
+    _on_closed: Option<gpui::Subscription>,
+}
+
+impl gpui::Global for BorderlessWindows {}
+
+/// Turn the client-side window border (shadow margin, frame and resize band)
+/// off or on again for `window`. On by default. With it off, a
+/// client-decorated window is rendered edge to edge like a server-decorated
+/// one, as `Root::bordered(false)` did in gpui-component 0.6.
+pub fn set_window_border(window: &Window, cx: &mut App, enabled: bool) {
+    let id = window.window_handle().window_id();
+    if !cx.has_global::<BorderlessWindows>() {
+        let on_closed = cx.on_window_closed(|cx, id| {
+            if let Some(state) = cx.try_global::<BorderlessWindows>()
+                && state.windows.contains(&id)
+            {
+                cx.global_mut::<BorderlessWindows>().windows.remove(&id);
+            }
+        });
+        cx.set_global(BorderlessWindows {
+            windows: Default::default(),
+            _on_closed: Some(on_closed),
+        });
+    }
+    let windows = &mut cx.global_mut::<BorderlessWindows>().windows;
+    if enabled {
+        windows.remove(&id);
+    } else {
+        windows.insert(id);
+    }
+}
+
+fn window_border_enabled(window: &Window, cx: &App) -> bool {
+    cx.try_global::<BorderlessWindows>()
+        .is_none_or(|state| !state.windows.contains(&window.window_handle().window_id()))
+}
+
 /// Create a new window border.
 pub fn window_border() -> WindowBorder {
     WindowBorder::new()
@@ -166,7 +212,7 @@ impl RenderOnce for WindowBorder {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let decorations = window.window_decorations();
         let children = self.children;
-        if !uses_client_border(decorations) {
+        if !uses_client_border(decorations) || !window_border_enabled(window, cx) {
             // Keep the same `window-backdrop` id as the client-decorated frame below. The
             // decorations can change at runtime (an app switching to server-side decorations,
             // or a compositor granting a different mode), and without the shared id every
