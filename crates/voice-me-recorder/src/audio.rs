@@ -14,26 +14,25 @@ const RESAMPLE_CHUNK: usize = 1024;
 /// Silence kept before and after the speech.
 const KEEP_SECONDS: f32 = 0.20;
 
-/// Samples quieter than this are silence when trimming.
-const SILENCE_LEVEL: f32 = 0.010;
-
 /// Shorter than this is a mis-click, not a sentence.
 pub const MIN_SECONDS: f32 = 0.8;
 
 /// A peak this high has clipped.
 const CLIP_PEAK: f32 = 0.985;
 
-/// A peak this low is too quiet to train on.
-const QUIET_PEAK: f32 = 0.05;
+/// A peak this low (-40 dBFS) is no voice at all: the wrong microphone, or
+/// one that is muted. Quieter speech above it is lifted (see [`MAX_GAIN`]).
+const QUIET_PEAK: f32 = 0.01;
 
 /// Takes are scaled so their peak lands here (about -1 dBFS): one level
 /// across the whole dataset, no clipping, and the gain is applied in float
 /// before the single 16-bit quantisation.
 const TARGET_PEAK: f32 = 0.89;
 
-/// The most a quiet take is lifted, so a distant microphone's noise is not
-/// lifted with it.
-const MAX_GAIN: f32 = 4.0;
+/// The most a quiet take is lifted (+30 dB), the same as the Android
+/// recorder: a microphone with no gain stage records speech near -35 dBFS.
+/// The room is lifted with it, which [`Quality::noisy`] then reports.
+const MAX_GAIN: f32 = 32.0;
 
 /// Below this speech-to-noise ratio the room is too noisy for training.
 pub const MIN_SNR_DB: f32 = 30.0;
@@ -48,6 +47,10 @@ pub struct Quality {
     pub peak: f32,
     /// Loud speech against the room, in dB; `None` when it cannot be told.
     pub snr_db: Option<f32>,
+    /// The whole take as captured, before trimming: a long take with
+    /// [`Quality::too_short`] speech is a microphone that heard no voice,
+    /// not a mis-click.
+    pub raw_seconds: f32,
 }
 
 impl Quality {
@@ -62,6 +65,28 @@ impl Quality {
     }
     pub fn noisy(&self) -> bool {
         self.snr_db.is_some_and(|snr| snr < MIN_SNR_DB)
+    }
+
+    /// Why the take is not saved, in the words the window shows; `None`
+    /// when it is kept. The same checks, order and wording as the Android
+    /// recorder.
+    pub fn rejection(&self) -> Option<String> {
+        if self.too_quiet() {
+            let dbfs = 20.0 * self.peak.max(1e-6).log10();
+            return Some(format!(
+                "Ses neredeyse hiç gelmiyor (tepe {dbfs:.0} dBFS). Mikrofona yaklaş ya da Mikrofon listesinden başka bir mikrofon seç."
+            ));
+        }
+        if self.too_short() && self.raw_seconds >= 1.5 {
+            return Some(format!(
+                "Konuşma algılanamadı ({:.1} sn kayıt var, {:.1} sn konuşma bulundu). Mikrofona yaklaş ve tekrar dene.",
+                self.raw_seconds, self.seconds
+            ));
+        }
+        if self.too_short() {
+            return Some(format!("Kayıt çok kısa ({:.1} sn), tekrar dene.", self.raw_seconds));
+        }
+        None
     }
 }
 
@@ -102,15 +127,33 @@ pub fn resample(samples: Vec<f32>, rate: u32) -> Result<Vec<f32>, String> {
     Ok(output.take_data())
 }
 
-/// Cut leading and trailing silence, keeping [`KEEP_SECONDS`] of it.
+/// Cut leading and trailing non-speech, keeping [`KEEP_SECONDS`] of it. A
+/// 10 ms frame is speech when its RMS is well above the take's own noise
+/// floor and not far below its loudest frame, so a microphone that records
+/// at -40 dBFS trims the same as one at -10 dBFS (the Android recorder's
+/// rule, so both apps cut a take at the same place).
 pub fn trim_silence(samples: &[f32], rate: u32) -> &[f32] {
-    let loud = |sample: &f32| sample.abs() >= SILENCE_LEVEL;
-    let Some(first) = samples.iter().position(loud) else {
+    let frame = (rate as usize / 100).max(1);
+    let levels: Vec<f32> = samples
+        .chunks_exact(frame)
+        .map(|f| (f.iter().map(|s| s * s).sum::<f32>() / frame as f32).sqrt())
+        .collect();
+    if levels.is_empty() {
+        return &samples[..0];
+    }
+    let mut sorted = levels.clone();
+    sorted.sort_by(f32::total_cmp);
+    let noise = sorted[sorted.len() / 10];
+    let loudest = sorted[sorted.len() - 1];
+    // Never above half the loudest frame, so a take with no silence in it
+    // is kept whole.
+    let threshold = (noise * 4.0).max(loudest * 0.04).min(loudest * 0.5).max(1e-5);
+    let Some(first) = levels.iter().position(|&l| l >= threshold) else {
         return &samples[..0];
     };
-    let last = samples.iter().rposition(loud).unwrap_or(first);
+    let last = levels.iter().rposition(|&l| l >= threshold).unwrap_or(first);
     let keep = (KEEP_SECONDS * rate as f32) as usize;
-    &samples[first.saturating_sub(keep)..(last + 1 + keep).min(samples.len())]
+    &samples[(first * frame).saturating_sub(keep)..((last + 1) * frame + keep).min(samples.len())]
 }
 
 pub fn quality(samples: &[f32], rate: u32) -> Quality {
@@ -118,6 +161,7 @@ pub fn quality(samples: &[f32], rate: u32) -> Quality {
         seconds: samples.len() as f32 / rate.max(1) as f32,
         peak: peak(samples),
         snr_db: snr_db(samples, rate),
+        raw_seconds: samples.len() as f32 / rate.max(1) as f32,
     }
 }
 
@@ -183,11 +227,12 @@ pub fn fade_edges(samples: &mut [f32], rate: u32) {
 /// gain).
 pub fn prepare(raw: &[f32], rate: u32, channels: u16) -> Result<(Vec<f32>, Quality), String> {
     let mut mono = to_mono(raw, channels);
+    let raw_seconds = mono.len() as f32 / rate.max(1) as f32;
     remove_dc(&mut mono);
     let raw_peak = peak(&mono);
     let clip = resample(mono, rate)?;
     let mut clip = trim_silence(&clip, TARGET_RATE).to_vec();
-    let quality = Quality { peak: raw_peak, ..quality(&clip, TARGET_RATE) };
+    let quality = Quality { peak: raw_peak, raw_seconds, ..quality(&clip, TARGET_RATE) };
     normalize(&mut clip);
     fade_edges(&mut clip, TARGET_RATE);
     Ok((clip, quality))
@@ -256,7 +301,8 @@ mod tests {
         assert!(!good.too_short() && !good.clipped() && !good.too_quiet());
         assert!(quality(&tone(0.2, TARGET_RATE, 0.5), TARGET_RATE).too_short());
         assert!(quality(&tone(2.0, TARGET_RATE, 1.0), TARGET_RATE).clipped());
-        assert!(quality(&tone(2.0, TARGET_RATE, 0.01), TARGET_RATE).too_quiet());
+        assert!(quality(&tone(2.0, TARGET_RATE, 0.004), TARGET_RATE).too_quiet());
+        assert!(!quality(&tone(2.0, TARGET_RATE, 0.02), TARGET_RATE).too_quiet());
     }
 
     #[test]
@@ -267,9 +313,9 @@ mod tests {
         let mut hot = tone(1.0, TARGET_RATE, 1.0);
         normalize(&mut hot);
         assert!((peak(&hot) - TARGET_PEAK).abs() < 1e-3);
-        let mut faint = tone(1.0, TARGET_RATE, 0.1);
+        let mut faint = tone(1.0, TARGET_RATE, 0.01);
         normalize(&mut faint);
-        assert!((peak(&faint) - 0.4).abs() < 1e-3, "lift is capped at 12 dB");
+        assert!((peak(&faint) - 0.32).abs() < 1e-3, "lift is capped at 30 dB");
     }
 
     #[test]
@@ -296,6 +342,50 @@ mod tests {
         assert!(!quiet.noisy(), "{:?}", quiet.snr_db);
         assert!(noisy.noisy(), "{:?}", noisy.snr_db);
         assert_eq!(snr_db(&[0.1; 10], TARGET_RATE), None);
+    }
+
+    /// A deterministic room: `floor`-amplitude noise.
+    fn noise(samples: usize, floor: f32, seed: &mut u32) -> Vec<f32> {
+        (0..samples)
+            .map(|_| {
+                *seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                floor * ((*seed >> 8) % 2001) as f32 / 1000.0 - floor
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_quiet_microphone_is_not_mistaken_for_silence() {
+        // Speech at -34 dBFS over a very quiet room, captured at 48 kHz
+        // stereo: it is kept whole and lifted, like on Android.
+        let rate = 48_000;
+        let mut seed = 99;
+        let mut take = noise(rate as usize, 0.0004, &mut seed);
+        take.extend(tone(2.0, rate, 0.02));
+        take.extend(noise(rate as usize, 0.0004, &mut seed));
+        let stereo: Vec<f32> = take.iter().flat_map(|&s| [s, s]).collect();
+        let (clip, quality) = prepare(&stereo, rate, 2).unwrap();
+        assert!((2.2..2.8).contains(&quality.seconds), "{quality:?}");
+        assert!((quality.raw_seconds - 4.0).abs() < 0.01, "{quality:?}");
+        assert!(!quality.too_quiet() && !quality.noisy() && !quality.clipped(), "{quality:?}");
+        assert_eq!(quality.rejection(), None);
+        assert!(peak(&clip) > 0.5, "levelled to {}", peak(&clip));
+        assert!(clip[0].abs() < 1e-3 && clip[clip.len() - 1].abs() < 1e-3, "edges fade");
+    }
+
+    #[test]
+    fn a_rejected_take_says_why() {
+        let silent = prepare(&tone(2.0, TARGET_RATE, 0.004), TARGET_RATE, 1).unwrap().1;
+        assert!(silent.rejection().unwrap().contains("dBFS"));
+        let click = prepare(&tone(0.3, TARGET_RATE, 0.5), TARGET_RATE, 1).unwrap().1;
+        assert!(click.rejection().unwrap().starts_with("Kayıt çok kısa"));
+        // Two seconds of room with a 0.2 s knock: no sentence was spoken.
+        let mut seed = 7;
+        let mut room = noise(TARGET_RATE as usize, 0.001, &mut seed);
+        room.extend(tone(0.2, TARGET_RATE, 0.5));
+        room.extend(noise(TARGET_RATE as usize, 0.001, &mut seed));
+        let knock = prepare(&room, TARGET_RATE, 1).unwrap().1;
+        assert!(knock.rejection().unwrap().starts_with("Konuşma algılanamadı"), "{knock:?}");
     }
 
     #[test]
