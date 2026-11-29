@@ -30,11 +30,11 @@ Tips: wired or built-in microphone, 15–20 cm from the mouth, same distance and
 
 ## Building
 
-Linux needs the same packages as the main app's CI (`libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev libfontconfig1-dev`). The `desktop-recorder` GitHub Actions workflow builds and tests it on Ubuntu, Windows and macOS and uploads the three release binaries.
+Linux needs the same packages as the main app's CI (`libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev libfontconfig1-dev`).
 
-[blaze](https://github.com/indexable-inc/blaze) reads a plain Cargo workspace and needs no configuration of its own, so nothing blaze-specific is checked in. It was tried here on 2026-11-29 (Linux x86-64) and could not build the recorder yet, so Cargo stays the build tool:
+[blaze](https://github.com/indexable-inc/blaze) is meant to stand in for `cargo check` only (type-checking while developing); release binaries are built with Cargo. It reads a plain Cargo workspace and needs no configuration of its own, so nothing blaze-specific is checked in. It was tried here on 2026-11-29 (Linux x86-64) and could not check the recorder yet, so `cargo check` stays the fallback:
 
 - blaze 0.20261127.x (stable and canary) ships no Linux x86-64 build; the installer refuses this machine.
 - blaze 0.20261122.0 (v2) installs, but every `blaze check` stops with "the pinned toolchain … not there; run `blaze-toolchain` from its tree": v2 cannot fetch its own toolchain yet, and cutting it needs blaze's source tree and LLVM fork.
 - blaze 0.20261105.1 (v1, daemon) starts checking, then its daemon grows past 13 GiB on this crate's gpui graph and the kernel kills it on a 15 GiB machine.
-- blaze has no Windows build at all ("Windows is out of scope for now"), so the Windows binary is built with Cargo in any case.
+- blaze has no Windows build at all ("Windows is out of scope for now"), so Windows checks and builds use Cargo in any case.
