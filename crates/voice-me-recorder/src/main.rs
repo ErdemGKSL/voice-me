@@ -606,16 +606,12 @@ impl RecorderView {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // Typing a speaker name, or choosing a microphone, must not trigger
-        // the shortcuts.
+        // Typing a speaker name must not trigger the shortcuts.
         if self.speaker_input.read(cx).focus_handle(cx).is_focused(window) {
             if matches!(event.keystroke.key.as_str(), "enter" | "escape") {
                 self.save_speaker(cx);
                 window.focus(&self.focus_handle, cx);
             }
-            return;
-        }
-        if !self.focus_handle.is_focused(window) {
             return;
         }
         match event.keystroke.key.as_str() {
