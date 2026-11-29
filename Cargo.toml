@@ -33,6 +33,24 @@ exclude = ["crates/voice-me-recorder"]
 [workspace.package]
 edition = "2024"
 
+# Every crate takes gpui-kit from here so the whole graph is on one GPUI:
+# gpui-kit 0.11 with `gpui-fast`, longbridge's GPUI fork with faster rendering
+# and layout. Cargo unifies features, so one crate turning `gpui-fast` off is
+# not possible; it is on for all of them. Default features (component,
+# assets, x11) are opted into by the crates that draw UI.
+[workspace.dependencies]
+gpui-kit = { version = "0.11.0", default-features = false, features = ["gpui-fast"] }
+
+# Two vendored crates, each its release plus one small patch (see their
+# Cargo.toml headers). Remove each once upstream ships the change.
+# - gpui-tray 0.1.4: a `gpui-fast` backend (upstream has gpui, gpui-kit, gpui-ce).
+# - gpui-component 0.11.0: `set_window_border`, a per-window opt-out from the
+#   client-side border, which 0.11 dropped with `Root::bordered(false)`; the
+#   prompt overlay needs it to stay borderless on Wayland and composited X11.
+[patch.crates-io]
+gpui-tray = { path = "vendor/gpui-tray" }
+gpui-component = { path = "vendor/gpui-component" }
+
 # Smaller release binary with no loss of speed: `opt-level` stays at 3.
 # Fat LTO and one codegen unit let LLVM inline across crates and drop dead
 # code, which usually makes the binary faster as well as smaller. `strip`

@@ -43,7 +43,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     kbd::Kbd,
-    v_flex,
+    set_window_border, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -529,14 +529,16 @@ impl PromptOverlayView {
     /// `window_border`, which reserves a 20px shadow margin on every side
     /// and draws its own frame — on a 56px window that leaves a 16px strip
     /// for the bar, framed by a square. The overlay draws its own edge.
+    /// gpui-component 0.11 has no `Root::bordered(false)`; the per-window
+    /// `set_window_border` (vendored patch, see the root Cargo.toml) is the
+    /// same opt-out.
     ///
     /// Transparent: `Root` otherwise fills the whole window with the theme
     /// background, which shows as a square behind the pill's rounded ends
     /// (and behind the card's corners).
     pub fn root(view: Entity<Self>, window: &mut Window, cx: &mut Context<Root>) -> Root {
-        Root::new(view, window, cx)
-            .bordered(false)
-            .bg(gpui_kit::transparent_black())
+        set_window_border(window, cx, false);
+        Root::new(view, window, cx).bg(gpui_kit::transparent_black())
     }
 }
 

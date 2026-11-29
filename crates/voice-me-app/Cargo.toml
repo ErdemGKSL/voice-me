@@ -8,7 +8,7 @@ name = "voice-me"
 path = "src/main.rs"
 
 [dependencies]
-gpui-kit = "0.6.4"
+gpui-kit = { workspace = true, features = ["component", "assets", "x11"] }
 voice-me-core = { path = "../voice-me-core" }
 voice-me-ui = { path = "../voice-me-ui" }
 # Story 2.6: the Speak Action now actually generates. The composition root

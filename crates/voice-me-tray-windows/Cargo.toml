@@ -5,10 +5,10 @@ edition.workspace = true
 
 [dependencies]
 voice-me-core = { path = "../voice-me-core" }
-gpui-kit = { version = "0.6.4", default-features = false }
+gpui-kit = { workspace = true }
 # Same crate and design as `voice-me-tray-linux`; its Windows backend is
 # `Shell_NotifyIconW` on a hidden window whose messages GPUI's own
 # `GetMessageW` loop delivers, and it re-adds the icon on `TaskbarCreated`
-# (Explorer restart). The gpui-kit feature uses gpui-kit's own gpui re-export
-# instead of gpui-tray's default pinned Zed git dependency.
-gpui-tray = { version = "0.1", default-features = false, features = ["gpui-kit"] }
+# (Explorer restart). The gpui-fast feature uses the GPUI Fast types gpui-kit
+# re-exports; the root Cargo.toml patches in `vendor/gpui-tray`, which adds it.
+gpui-tray = { version = "0.1", default-features = false, features = ["gpui-fast"] }

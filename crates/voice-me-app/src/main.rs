@@ -195,7 +195,7 @@ fn overlay_window_bounds(
             window_size,
             overlay_position,
         )),
-        None => WindowBounds::centered(window_size, cx),
+        None => WindowBounds::centered(None, window_size, cx),
     }
 }
 
@@ -4632,6 +4632,7 @@ fn main() {
                 let options = WindowOptions {
                     app_id: Some("voice-me".into()),
                     window_bounds: Some(WindowBounds::centered(
+                        None,
                         size(px(SETTINGS_WIDTH), px(SETTINGS_HEIGHT)),
                         cx,
                     )),

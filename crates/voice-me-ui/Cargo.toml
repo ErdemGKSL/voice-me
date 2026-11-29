@@ -5,13 +5,13 @@ edition.workspace = true
 
 [dependencies]
 voice-me-core = { path = "../voice-me-core" }
-gpui-kit = "0.6.4"
+gpui-kit = { workspace = true, features = ["component", "assets", "x11"] }
 cpal = "0.18"
 hound = "3.5"
 rodio = { version = "0.22", default-features = false, features = ["playback", "wav", "mp3"] }
 
 [dev-dependencies]
-gpui-kit = { version = "0.6.4", features = ["test-support"] }
+gpui-kit = { workspace = true, features = ["component", "assets", "x11", "test-support"] }
 # The `AppEvent` channel the Prompt Overlay tests drain (AD-3).
 futures = "0.3"
 tempfile = "3.14"
