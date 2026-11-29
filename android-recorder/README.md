@@ -25,8 +25,8 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 `sentences.csv` masaüstü kaydedicinin sırasından üretilir:
 
 ```bash
-VOICE_ME_DUMP=android-recorder/app/src/main/assets/sentences.csv \
-  cargo test --release -p voice-me-recorder dump_bundled_order -- --ignored
+VOICE_ME_DUMP="$PWD/android-recorder/app/src/main/assets/sentences.csv" \
+  cargo test --release --manifest-path crates/voice-me-recorder/Cargo.toml dump_bundled_order -- --ignored
 ```
 
 Not: Uygulama silinirse telefondaki kayıtlar da silinir; düzenli **Yedekle** kullan.
