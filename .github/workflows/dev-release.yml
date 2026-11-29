@@ -112,8 +112,79 @@ jobs:
           path: dist/*.zip
           if-no-files-found: error
 
+  # The voice recorder is its own Cargo workspace (it needs gpui-kit 0.11 on
+  # gpui-fast, which cannot share a lockfile with the app's gpui-kit 0.6), so
+  # it builds with --manifest-path and its binaries land in its own target/.
+  build-recorder-linux:
+    needs: meta
+    runs-on: ubuntu-22.04
+    env:
+      TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: dev-release-recorder
+          workspaces: crates/voice-me-recorder
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config \
+            libasound2-dev \
+            libfontconfig1-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libx11-dev \
+            libxcb1-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libxrandr-dev \
+            libssl-dev
+      - run: cargo build --release --locked --manifest-path crates/voice-me-recorder/Cargo.toml --target "$TARGET"
+      - name: Package
+        run: |
+          name="voice-me-recorder-$TARGET"
+          mkdir -p "dist/$name"
+          cp "crates/voice-me-recorder/target/$TARGET/release/voice-me-recorder" crates/voice-me-recorder/README.md "dist/$name/"
+          strip "dist/$name/voice-me-recorder"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voice-me-recorder-linux
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  build-recorder-windows:
+    needs: meta
+    runs-on: windows-latest
+    env:
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: dev-release-recorder
+          workspaces: crates/voice-me-recorder
+      - run: cargo build --release --locked --manifest-path crates/voice-me-recorder/Cargo.toml --target $env:TARGET
+      - name: Package
+        shell: pwsh
+        run: |
+          $name = "voice-me-recorder-$env:TARGET"
+          New-Item -ItemType Directory -Force -Path "dist/$name" | Out-Null
+          Copy-Item "crates/voice-me-recorder/target/$env:TARGET/release/voice-me-recorder.exe", "crates/voice-me-recorder/README.md" "dist/$name/"
+          Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voice-me-recorder-windows
+          path: dist/*.zip
+          if-no-files-found: error
+
   release:
-    needs: [meta, build-linux, build-windows]
+    needs: [meta, build-linux, build-windows, build-recorder-linux, build-recorder-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -140,6 +211,8 @@ jobs:
           | --- | --- |
           | Linux x86_64 | [\`voice-me-x86_64-unknown-linux-gnu.tar.gz\`](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/voice-me-x86_64-unknown-linux-gnu.tar.gz) |
           | Windows x86_64 | [\`voice-me-x86_64-pc-windows-msvc.zip\`](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/voice-me-x86_64-pc-windows-msvc.zip) |
+          | Recorder, Linux x86_64 | [\`voice-me-recorder-x86_64-unknown-linux-gnu.tar.gz\`](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/voice-me-recorder-x86_64-unknown-linux-gnu.tar.gz) |
+          | Recorder, Windows x86_64 | [\`voice-me-recorder-x86_64-pc-windows-msvc.zip\`](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/voice-me-recorder-x86_64-pc-windows-msvc.zip) |
 
           These links always point at the newest build of this branch.
 
