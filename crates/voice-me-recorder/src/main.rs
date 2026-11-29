@@ -21,12 +21,15 @@ use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IndexPath, Root,
+    ActiveTheme as _, Disableable as _, IndexPath, Root, Sizable as _, StyledExt as _,
     alert::Alert,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputState},
+    label::Label,
+    progress::Progress,
     select::{Select, SelectEvent, SelectState},
+    switch::Switch,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -172,7 +175,15 @@ impl ActiveCapture {
 enum Status {
     Info(SharedString),
     Success(SharedString),
+    Warning(SharedString),
     Error(SharedString),
+}
+
+/// What a finished take turned into, worked out off the UI thread.
+struct Processed {
+    id: String,
+    quality: audio::Quality,
+    seconds: f32,
 }
 
 struct RecorderView {
@@ -184,6 +195,7 @@ struct RecorderView {
     capture: Option<ActiveCapture>,
     playback: Option<MixerDeviceSink>,
     auto_advance: bool,
+    /// A take is being processed, or a zip written or read.
     busy: bool,
     mic_select: Option<Entity<SelectState<Vec<String>>>>,
     mic: Option<String>,
@@ -193,15 +205,27 @@ struct RecorderView {
     focus_handle: FocusHandle,
 }
 
-fn clip_seconds(path: &std::path::Path) -> Option<f32> {
-    // 44-byte header, then 16-bit mono samples.
-    let length = std::fs::metadata(path).ok()?.len();
-    Some(length.saturating_sub(44) as f32 / 2.0 / audio::TARGET_RATE as f32)
-}
-
 fn format_duration(seconds: f32) -> String {
     let total = seconds.round() as u64;
     format!("{} sa {:02} dk {:02} sn", total / 3600, total % 3600 / 60, total % 60)
+}
+
+/// Turn a raw take into the saved clip, or say why it was not kept. Runs on
+/// a background thread: resampling 30 s of 48 kHz audio takes long enough
+/// to drop frames.
+fn process_take(
+    session: &Session,
+    id: String,
+    raw: &[f32],
+    rate: u32,
+    channels: u16,
+) -> Result<Processed, String> {
+    let (clip, quality) = audio::prepare(raw, rate, channels)?;
+    if let Some(reason) = quality.rejection() {
+        return Err(reason);
+    }
+    session.save(&id, &audio::wav_bytes(&clip)?)?;
+    Ok(Processed { id, quality, seconds: clip.len() as f32 / audio::TARGET_RATE as f32 })
 }
 
 impl RecorderView {
@@ -211,12 +235,8 @@ impl RecorderView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let seconds: HashMap<String, f32> = session
-            .recorded()
-            .into_iter()
-            .filter_map(|id| Some((id.clone(), clip_seconds(&session.wav_path(&id))?)))
-            .collect();
-        let speaker = session.speaker();
+        let seconds = session.recorded_seconds();
+        let speaker = if session.has_speaker() { session.speaker() } else { String::new() };
         let speaker_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Konuşmacı adı")
@@ -233,7 +253,7 @@ impl RecorderView {
                 let SelectEvent::Confirm(value) = event;
                 this.mic = value.clone();
                 this.status = match this.session.set_mic(value.as_deref()) {
-                    Ok(()) => Status::Success(format!("Mikrofon: {}", value.as_deref().unwrap_or("varsayılan")).into()),
+                    Ok(()) => Status::Success(format!("Mikrofon: {}", value.as_deref().unwrap_or("sistem varsayılanı")).into()),
                     Err(error) => Status::Error(error.into()),
                 };
                 cx.notify();
@@ -255,7 +275,7 @@ impl RecorderView {
             mic_select,
             mic,
             sync_speaker: false,
-            status: Status::Info("Space ile kaydı başlat, bitince tekrar Space.".into()),
+            status: Status::Info("Kaydet'e bas (Space), cümleyi oku, bitince tekrar bas.".into()),
             speaker_input,
             focus_handle,
         };
@@ -272,13 +292,12 @@ impl RecorderView {
     }
 
     fn next_unrecorded_from(&self, from: usize) -> Option<usize> {
-        (from..self.sentences.len())
-            .chain(0..from.min(self.sentences.len()))
-            .find(|&i| !self.is_recorded(&self.sentences[i].id))
+        let ids: Vec<&str> = self.sentences.iter().map(|s| s.id.as_str()).collect();
+        sentences::next_unrecorded(&ids, from, |id| self.is_recorded(id))
     }
 
     fn goto(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.capture.is_some() || self.sentences.is_empty() {
+        if self.capture.is_some() || self.busy || self.sentences.is_empty() {
             return;
         }
         self.index = index.min(self.sentences.len() - 1);
@@ -298,7 +317,7 @@ impl RecorderView {
         match self.next_unrecorded_from(self.index + 1) {
             Some(index) => self.goto(index, cx),
             None => {
-                self.status = Status::Success("Tüm cümleler kaydedildi. Zip'i dışa aktarabilirsin.".into());
+                self.status = Status::Success("Tüm cümleler kaydedildi. Eğitim zip'ini oluşturabilirsin.".into());
                 cx.notify();
             }
         }
@@ -323,9 +342,9 @@ impl RecorderView {
         match ActiveCapture::start(self.mic.as_deref()) {
             Ok(capture) => {
                 self.status = if capture.rate < 44_100 {
-                    Status::Error(format!("Mikrofon yalnızca {} Hz veriyor (Bluetooth kulaklık olabilir); kalite düşer. Kablolu/dahili mikrofon seç.", capture.rate).into())
+                    Status::Warning(format!("Mikrofon yalnızca {} Hz veriyor (Bluetooth kulaklık olabilir); kalite düşer. Kablolu ya da dahili mikrofon seç.", capture.rate).into())
                 } else {
-                    Status::Info("Kayıt yapılıyor… bitince Space.".into())
+                    Status::Info("Kayıt yapılıyor… bitince Durdur'a bas (Space).".into())
                 };
                 self.capture = Some(capture);
                 cx.spawn(async move |this, cx| {
@@ -359,39 +378,48 @@ impl RecorderView {
     fn stop_record(&mut self, cx: &mut Context<Self>) {
         let Some(capture) = self.capture.take() else { return };
         let (raw, rate, channels) = capture.finish();
-        let Some(sentence) = self.current().cloned() else { return };
-        let result = audio::prepare(&raw, rate, channels).and_then(|(clip, quality)| {
-            if quality.too_short() {
-                return Err("Kayıt çok kısa, tekrar dene.".to_string());
-            }
-            if quality.too_quiet() {
-                return Err("Ses çok kısık, mikrofona yaklaşıp tekrar dene.".to_string());
-            }
-            let wav = audio::wav_bytes(&clip)?;
-            self.session.save(&sentence.id, &wav)?;
-            Ok((quality, clip.len() as f32 / audio::TARGET_RATE as f32))
-        });
-        match result {
-            Ok((quality, seconds)) => {
-                self.seconds.insert(sentence.id.clone(), seconds);
-                let snr = quality.snr_db.map_or(String::new(), |snr| format!(", SNR {snr:.0} dB"));
-                self.status = if quality.clipped() {
-                    Status::Error("Kaydedildi ama ses patlamış (clipping); mikrofon seviyesini düşürüp yeniden kaydet (Sil + Space).".into())
-                } else if quality.noisy() {
-                    Status::Error(format!("Kaydedildi ama ortam gürültülü{snr}; daha sessiz bir yerde yeniden kaydet.").into())
-                } else {
-                    Status::Success(format!("Kaydedildi ({seconds:.1} sn{snr}).").into())
-                };
-                if self.auto_advance && !quality.clipped() && !quality.noisy() {
-                    self.next_open(cx);
+        let Some(id) = self.current().map(|s| s.id.clone()) else { return };
+        self.busy = true;
+        self.status = Status::Info("İşleniyor…".into());
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { process_take(&session, id, &raw, rate, channels) })
+                .await;
+            this.update(cx, |view, cx| {
+                view.busy = false;
+                match result {
+                    Ok(Processed { id, quality, seconds }) => {
+                        view.seconds.insert(id, seconds);
+                        let snr = quality.snr_db.map_or(String::new(), |snr| format!(", SNR {snr:.0} dB"));
+                        view.status = if quality.clipped() {
+                            Status::Warning("Kaydedildi ama ses patlamış (clipping); mikrofon seviyesini düşürüp yeniden kaydet.".into())
+                        } else if quality.noisy() {
+                            Status::Warning(format!("Kaydedildi ama ortam gürültülü{snr}; daha sessiz bir yerde yeniden kaydet.").into())
+                        } else {
+                            Status::Success(format!("Kaydedildi ({seconds:.1} sn{snr}).").into())
+                        };
+                        if view.auto_advance && !quality.clipped() && !quality.noisy() {
+                            if let Some(next) = view.next_unrecorded_from(view.index + 1) {
+                                view.index = next;
+                            }
+                        }
+                    }
+                    Err(error) => view.status = Status::Error(error.into()),
                 }
-            }
-            Err(error) => self.status = Status::Error(error.into()),
-        }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
         cx.notify();
     }
 
     fn play(&mut self, cx: &mut Context<Self>) {
+        if self.capture.is_some() {
+            return;
+        }
         let Some(id) = self.current().map(|s| s.id.clone()) else { return };
         let Some(bytes) = self.session.load(&id) else {
             self.status = Status::Error("Bu cümle için kayıt yok.".into());
@@ -413,7 +441,7 @@ impl RecorderView {
     }
 
     fn delete_take(&mut self, cx: &mut Context<Self>) {
-        if self.capture.is_some() {
+        if self.capture.is_some() || self.busy {
             return;
         }
         if let Some(id) = self.current().map(|s| s.id.clone()) {
@@ -428,6 +456,9 @@ impl RecorderView {
 
     fn save_speaker(&mut self, cx: &mut Context<Self>) {
         let name = self.speaker_input.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            return;
+        }
         self.status = match self.session.set_speaker(&name) {
             Ok(()) => Status::Success(format!("Konuşmacı: {}", self.session.speaker()).into()),
             Err(error) => Status::Error(error.into()),
@@ -439,51 +470,72 @@ impl RecorderView {
         self.session.dir().join("exports")
     }
 
-    /// `backup`: the resumable zip instead of the training zip.
+    /// Ask where to save the zip (a synced Drive or OneDrive folder works,
+    /// like on Android), then write it. `backup`: the resumable zip instead
+    /// of the training zip. Where the system has no save dialog the zip
+    /// goes to the session's `exports` folder.
     fn export(&mut self, backup: bool, cx: &mut Context<Self>) {
         if self.busy || self.capture.is_some() {
             return;
         }
         self.save_speaker(cx);
+        let kind = if backup {
+            export::Kind::Backup { next_id: self.current().map(|s| s.id.clone()).unwrap_or_default() }
+        } else {
+            export::Kind::Training
+        };
+        let dir = self.export_dir();
+        if let Err(error) = std::fs::create_dir_all(&dir) {
+            self.status = Status::Error(format!("Dışa aktarma klasörü oluşturulamadı: {error}").into());
+            cx.notify();
+            return;
+        }
+        let count = export::exportable(&self.session, &self.sentences);
+        let name = export::zip_name(&self.session.speaker(), count, &kind);
+        let picked = cx.prompt_for_new_path(&dir, Some(&name));
+        cx.spawn(async move |this, cx| {
+            let target = match picked.await {
+                Ok(Ok(Some(path))) => path,
+                // Cancelled: nothing is written.
+                Ok(Ok(None)) => return,
+                // No save dialog (e.g. no XDG portal on Linux).
+                _ => dir.join(name),
+            };
+            this.update(cx, |view, cx| view.write_export(target, kind, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn write_export(&mut self, path: PathBuf, kind: export::Kind, cx: &mut Context<Self>) {
         self.busy = true;
         self.status = Status::Info("Zip hazırlanıyor…".into());
-        let next = self.current().map(|s| s.id.clone()).unwrap_or_default();
-        let (session, sentences, dir) =
-            (self.session.clone(), self.sentences.clone(), self.export_dir());
+        let (session, sentences) = (self.session.clone(), self.sentences.clone());
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
-                    if backup {
-                        export::export_backup(&session, &sentences, &dir, &next)
-                    } else {
-                        export::export_zip(&session, &sentences, &dir)
-                    }
-                })
+                .spawn(async move { export::export_to(&session, &sentences, &path, kind) })
                 .await;
             this.update(cx, |view, cx| {
                 view.busy = false;
                 view.status = match result {
                     Ok(summary) => {
-                        if let Some(parent) = summary.path.parent() {
-                            cx.reveal_path(parent);
-                        }
+                        cx.reveal_path(&summary.path);
+                        let skipped = if summary.skipped > 0 {
+                            format!(" ({} uygunsuz kayıt atlandı)", summary.skipped)
+                        } else {
+                            String::new()
+                        };
                         Status::Success(
                             format!(
-                                "{} cümle, {} → {}{}",
+                                "{} cümle, {} → {}{skipped}",
                                 summary.count,
                                 format_duration(summary.seconds as f32),
                                 summary.path.display(),
-                                if summary.skipped > 0 {
-                                    format!(" ({} uygunsuz kayıt atlandı)", summary.skipped)
-                                } else {
-                                    String::new()
-                                }
                             )
                             .into(),
                         )
                     }
-                    Err(error) => Status::Error(error.into()),
+                    Err(error) => Status::Error(format!("Dışa aktarılamadı: {error}").into()),
                 };
                 cx.notify();
             })
@@ -526,21 +578,14 @@ impl RecorderView {
                 view.busy = false;
                 match result {
                     Ok(imported) => {
-                        view.seconds = view
-                            .session
-                            .recorded()
-                            .into_iter()
-                            .filter_map(|id| Some((id.clone(), clip_seconds(&view.session.wav_path(&id))?)))
-                            .collect();
+                        view.seconds = view.session.recorded_seconds();
                         view.sync_speaker = true;
                         let resume_at = imported
                             .next_id
                             .as_deref()
                             .and_then(|id| view.sentences.iter().position(|s| s.id == id));
-                        if let Some(next) = resume_at {
+                        if let Some(next) = resume_at.or_else(|| view.next_unrecorded_from(0)) {
                             view.index = next;
-                        } else if let Some(open) = view.next_unrecorded_from(0) {
-                            view.index = open;
                         }
                         view.status = Status::Success(
                             format!(
@@ -550,7 +595,7 @@ impl RecorderView {
                             .into(),
                         );
                     }
-                    Err(error) => view.status = Status::Error(error.into()),
+                    Err(error) => view.status = Status::Error(format!("İçe aktarılamadı: {error}").into()),
                 }
                 cx.notify();
             })
@@ -559,54 +604,236 @@ impl RecorderView {
         .detach();
         cx.notify();
     }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Typing a speaker name, or choosing a microphone, must not trigger
+        // the shortcuts.
+        if self.speaker_input.read(cx).focus_handle(cx).is_focused(window) {
+            if matches!(event.keystroke.key.as_str(), "enter" | "escape") {
+                self.save_speaker(cx);
+                window.focus(&self.focus_handle, cx);
+            }
+            return;
+        }
+        if !self.focus_handle.is_focused(window) {
+            return;
+        }
+        match event.keystroke.key.as_str() {
+            "space" => self.toggle_record(cx),
+            "p" => self.play(cx),
+            "right" => self.next(cx),
+            "left" => self.previous(cx),
+            "enter" => self.next_open(cx),
+            "delete" => self.delete_take(cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
 }
 
 impl Render for RecorderView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if std::mem::take(&mut self.sync_speaker) {
+        if std::mem::take(&mut self.sync_speaker) && self.session.has_speaker() {
             let speaker = self.session.speaker();
             self.speaker_input
                 .update(cx, |state, cx| state.set_value(speaker, window, cx));
         }
         let recording = self.capture.is_some();
+        let busy = self.busy;
         let total = self.sentences.len();
         let done = self.seconds.len();
         let recorded_seconds: f32 = self.seconds.values().sum();
         let current = self.current().cloned();
         let has_take = current.as_ref().is_some_and(|s| self.is_recorded(&s.id));
-        let level = self.capture.as_ref().map_or(0.0, ActiveCapture::level).min(1.0);
-        let busy = self.busy;
-        let fraction = if total == 0 { 0.0 } else { done as f32 / total as f32 };
         let theme = cx.theme().clone();
 
         let status = match self.status.clone() {
             Status::Info(text) => Alert::info("status", text),
             Status::Success(text) => Alert::success("status", text),
+            Status::Warning(text) => Alert::warning("status", text),
             Status::Error(text) => Alert::error("status", text),
         };
 
+        // The take in progress: a level meter and how long it has run, so
+        // the state is told by text as well as by the red mark.
+        let meter = self.capture.as_ref().map(|capture| {
+            let elapsed = capture.started.elapsed().as_secs_f32();
+            h_flex()
+                .gap_3()
+                .items_center()
+                .child(div().size_2p5().rounded_full().flex_none().bg(theme.danger))
+                .child(div().flex_none().child(format!(
+                    "Kayıt yapılıyor · {elapsed:.1} / {} sn",
+                    MAX_TAKE.as_secs()
+                )))
+                .child(
+                    Progress::new("level")
+                        .flex_1()
+                        .color(theme.success)
+                        .value((capture.level() * 300.0).min(100.0))
+                        .accessibility_label("Mikrofon seviyesi"),
+                )
+        });
+
+        let fields = h_flex()
+            .gap_4()
+            .items_end()
+            .flex_wrap()
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(Label::new("Konuşmacı").text_sm().text_color(theme.muted_foreground))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().w_56().child(Input::new(&self.speaker_input).disabled(recording || busy)))
+                            .child(
+                                Button::new("save-speaker")
+                                    .outline()
+                                    .label("Adı kaydet")
+                                    .disabled(recording || busy)
+                                    .on_click(cx.listener(|this, _, _, cx| this.save_speaker(cx))),
+                            ),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .flex_1()
+                    .min_w_64()
+                    .child(Label::new("Mikrofon").text_sm().text_color(theme.muted_foreground))
+                    .child(match self.mic_select.clone() {
+                        Some(select) => Select::new(&select)
+                            .placeholder("Sistem varsayılanı")
+                            .disabled(recording || busy)
+                            .into_any_element(),
+                        None => div()
+                            .text_color(theme.danger)
+                            .child("Mikrofon bulunamadı. Bir mikrofon bağlayıp uygulamayı yeniden aç.")
+                            .into_any_element(),
+                    }),
+            );
+
+        let sentence_card = v_flex()
+            .flex_1()
+            .min_h_0()
+            .justify_center()
+            .gap_3()
+            .p_6()
+            .rounded_lg()
+            .border_1()
+            .border_color(if recording { theme.danger } else { theme.border })
+            .bg(theme.secondary)
+            .child(div().text_sm().text_color(theme.muted_foreground).child(format!(
+                "Cümle {} / {}  ·  {}",
+                (self.index + 1).min(total),
+                total,
+                if has_take {
+                    format!("kaydedildi ({:.1} sn)", current.as_ref().and_then(|s| self.seconds.get(&s.id)).copied().unwrap_or(0.0))
+                } else {
+                    "henüz kayıt yok".to_string()
+                }
+            )))
+            .child(div().text_3xl().line_height(gpui_kit::relative(1.35)).child(
+                current.map_or_else(|| "Cümle listesi boş.".to_string(), |s| s.text),
+            ));
+
+        let take_actions = h_flex()
+            .gap_2()
+            .items_center()
+            .flex_wrap()
+            .child(
+                Button::new("record")
+                    .primary()
+                    .large()
+                    .min_w_48()
+                    .label(if recording { "Durdur (Space)" } else { "Kaydet (Space)" })
+                    .loading(busy && !recording)
+                    .disabled(busy || total == 0)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_record(cx))),
+            )
+            .child(
+                Button::new("play")
+                    .outline()
+                    .label("Dinle (P)")
+                    .disabled(recording || busy || !has_take)
+                    .on_click(cx.listener(|this, _, _, cx| this.play(cx))),
+            )
+            .child(
+                Button::new("delete")
+                    .ghost()
+                    .label("Kaydı sil (Del)")
+                    .disabled(recording || busy || !has_take)
+                    .on_click(cx.listener(|this, _, _, cx| this.delete_take(cx))),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new("prev")
+                    .ghost()
+                    .label("← Önceki")
+                    .disabled(recording || busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.previous(cx))),
+            )
+            .child(
+                Button::new("next")
+                    .ghost()
+                    .label("Sonraki →")
+                    .disabled(recording || busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.next(cx))),
+            )
+            .child(
+                Button::new("next-open")
+                    .outline()
+                    .label("Sıradaki boş cümle (Enter)")
+                    .disabled(recording || busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.next_open(cx))),
+            );
+
+        let dataset_actions = h_flex()
+            .gap_2()
+            .items_center()
+            .flex_wrap()
+            .child(
+                Switch::new("auto-advance")
+                    .checked(self.auto_advance)
+                    .label("Kayıttan sonra sıradaki boş cümleye geç")
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.auto_advance = *checked;
+                        cx.notify();
+                    })),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new("export")
+                    .outline()
+                    .label("Eğitim zip'i…")
+                    .tooltip("Colab defterinin eğittiği zip: metadata.csv, wavs/, manifest.json")
+                    .disabled(busy || recording || done == 0)
+                    .on_click(cx.listener(|this, _, _, cx| this.export(false, cx))),
+            )
+            .child(
+                Button::new("backup")
+                    .outline()
+                    .label("Yedekle (devam için)…")
+                    .tooltip("Aynı dosyalar ve kaldığın cümle; başka bir bilgisayarda ya da telefonda İçe aktar ile devam et")
+                    .disabled(busy || recording || done == 0)
+                    .on_click(cx.listener(|this, _, _, cx| this.export(true, cx))),
+            )
+            .child(
+                Button::new("import")
+                    .outline()
+                    .label("İçe aktar…")
+                    .tooltip("Bir eğitim ya da yedek zip'i; buradaki kayıtların üzerine yazılmaz")
+                    .disabled(busy || recording)
+                    .on_click(cx.listener(|this, _, _, cx| this.pick_import(cx))),
+            );
+
+        let folder = self.session.dir().to_path_buf();
         v_flex()
             .id("recorder")
+            .key_context("Recorder")
             .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                // Typing a speaker name must not trigger the shortcuts.
-                if this.speaker_input.read(cx).focus_handle(cx).is_focused(window) {
-                    if matches!(event.keystroke.key.as_str(), "enter" | "escape") {
-                        this.save_speaker(cx);
-                        window.focus(&this.focus_handle, cx);
-                    }
-                    return;
-                }
-                match event.keystroke.key.as_str() {
-                    "space" => this.toggle_record(cx),
-                    "p" => this.play(cx),
-                    "right" => this.next(cx),
-                    "left" => this.previous(cx),
-                    "enter" => this.next_open(cx),
-                    "delete" => this.delete_take(cx),
-                    _ => {}
-                }
-            }))
+            .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .p_6()
             .gap_4()
@@ -615,145 +842,39 @@ impl Render for RecorderView {
             .child(
                 h_flex()
                     .gap_3()
-                    .items_center()
-                    .child(div().text_lg().child("Ses kaydedici"))
-                    .child(div().w(px(220.)).child(Input::new(&self.speaker_input)))
-                    .child(Button::new("save-speaker").label("Adı kaydet").on_click(
-                        cx.listener(|this, _, _, cx| this.save_speaker(cx)),
-                    )),
-            )
-            .when_some(self.mic_select.clone(), |el, select| {
-                el.child(
-                    h_flex()
-                        .gap_3()
-                        .items_center()
-                        .child("Mikrofon:")
-                        .child(div().w(px(420.)).child(Select::new(&select).placeholder("Sistem varsayılanı").disabled(recording))),
-                )
-            })
-            .child(
-                v_flex()
-                    .gap_1()
+                    .items_baseline()
+                    .child(div().text_xl().font_semibold().child("Ses kaydedici"))
                     .child(div().text_color(theme.muted_foreground).child(format!(
                         "{done} / {total} cümle kaydedildi · {}",
                         format_duration(recorded_seconds)
-                    )))
-                    .child(
-                        div().h(px(6.)).w_full().rounded_full().bg(theme.muted).child(
-                            div().h_full().w(gpui_kit::relative(fraction)).rounded_full().bg(theme.primary),
-                        ),
-                    ),
+                    ))),
             )
             .child(
-                v_flex()
-                    .flex_1()
-                    .justify_center()
-                    .gap_3()
-                    .p_6()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(theme.border)
-                    .child(div().text_color(theme.muted_foreground).child(format!(
-                        "Cümle {} / {}  ·  {}",
-                        self.index + 1,
-                        total,
-                        if has_take { "kaydedildi" } else { "henüz kayıt yok" }
-                    )))
-                    .child(div().text_2xl().child(
-                        current.map_or_else(|| "Cümle listesi boş.".to_string(), |s| s.text),
-                    )),
+                Progress::new("progress")
+                    .value(if total == 0 { 0.0 } else { done as f32 * 100.0 / total as f32 })
+                    .accessibility_label("Kaydedilen cümleler"),
             )
-            .when(recording, |el| {
-                el.child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(div().size(px(10.)).rounded_full().bg(theme.danger))
-                        .child("Kayıt yapılıyor")
-                        .child(
-                            div().h(px(8.)).w(px(240.)).rounded_full().bg(theme.muted).child(
-                                div().h_full().w(gpui_kit::relative((level * 3.0).min(1.0))).rounded_full().bg(theme.success),
-                            ),
-                        ),
-                )
-            })
+            .child(fields)
+            .child(sentence_card)
+            .when_some(meter, |el, meter| el.child(meter))
             .child(status)
+            .child(take_actions)
+            .child(dataset_actions)
             .child(
                 h_flex()
                     .gap_2()
+                    .items_center()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(div().min_w_0().truncate().child(format!("Kayıt klasörü: {}", folder.display())))
                     .child(
-                        Button::new("prev")
-                            .label("← Önceki")
-                            .disabled(recording)
-                            .on_click(cx.listener(|this, _, _, cx| this.previous(cx))),
-                    )
-                    .child(
-                        Button::new("record")
-                            .primary()
-                            .label(if recording { "Durdur (Space)" } else { "Kaydet (Space)" })
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_record(cx))),
-                    )
-                    .child(
-                        Button::new("play")
-                            .label("Dinle (P)")
-                            .disabled(recording || !has_take)
-                            .on_click(cx.listener(|this, _, _, cx| this.play(cx))),
-                    )
-                    .child(
-                        Button::new("delete")
-                            .label("Sil (Del)")
-                            .disabled(recording || !has_take)
-                            .on_click(cx.listener(|this, _, _, cx| this.delete_take(cx))),
-                    )
-                    .child(
-                        Button::new("next")
-                            .label("Sonraki →")
-                            .disabled(recording)
-                            .on_click(cx.listener(|this, _, _, cx| this.next(cx))),
-                    )
-                    .child(
-                        Button::new("next-open")
-                            .label("Sıradaki boş (Enter)")
-                            .disabled(recording)
-                            .on_click(cx.listener(|this, _, _, cx| this.next_open(cx))),
-                    )
-                    .child(
-                        Button::new("auto")
-                            .label(if self.auto_advance { "Otomatik ilerle: açık" } else { "Otomatik ilerle: kapalı" })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.auto_advance = !this.auto_advance;
-                                cx.notify();
-                            })),
+                        Button::new("open-folder")
+                            .ghost()
+                            .small()
+                            .label("Klasörü göster")
+                            .on_click(cx.listener(move |_, _, _, cx| cx.reveal_path(&folder))),
                     ),
             )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("export")
-                            .primary()
-                            .label("Eğitim zip'i oluştur")
-                            .disabled(busy || recording || done == 0)
-                            .on_click(cx.listener(|this, _, _, cx| this.export(false, cx))),
-                    )
-                    .child(
-                        Button::new("backup")
-                            .label("Yedekle (devam için)")
-                            .disabled(busy || recording || done == 0)
-                            .on_click(cx.listener(|this, _, _, cx| this.export(true, cx))),
-                    )
-                    .child(
-                        Button::new("import")
-                            .label("İçe aktar")
-                            .disabled(busy || recording)
-                            .on_click(cx.listener(|this, _, _, cx| this.pick_import(cx))),
-                    ),
-            )
-            .child(div().text_sm().text_color(theme.muted_foreground).child(format!(
-                "Kayıt klasörü: {}",
-                self.session.dir().display()
-            )))
     }
 }
 
@@ -798,7 +919,9 @@ fn main() {
             gpui_kit::init(cx);
             let options = WindowOptions {
                 app_id: Some("voice-me-recorder".into()),
-                window_bounds: Some(WindowBounds::centered(size(px(1040.), px(680.)), cx)),
+                window_bounds: Some(WindowBounds::centered(None, size(px(1040.), px(720.)), cx)),
+                // Below this the sentence and the action rows stop fitting.
+                window_min_size: Some(size(px(720.), px(560.))),
                 ..Default::default()
             };
             cx.open_window(options, move |window, cx| {

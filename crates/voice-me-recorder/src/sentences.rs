@@ -217,8 +217,9 @@ mod tests {
     /// the file named by `VOICE_ME_DUMP` — what the phone app ships as
     /// `sentences.csv`, so both apps agree on the order:
     ///
-    /// `VOICE_ME_DUMP=recorder-mobile/sentences.csv cargo test --release -p
-    /// voice-me-recorder dump_bundled_order -- --ignored`
+    /// `VOICE_ME_DUMP="$PWD/android-recorder/app/src/main/assets/sentences.csv" cargo test --release
+    /// --manifest-path crates/voice-me-recorder/Cargo.toml dump_bundled_order -- --ignored` (an absolute
+    /// path: the test runs in this crate's folder)
     #[test]
     #[ignore = "writes a file; run on purpose"]
     fn dump_bundled_order() {
