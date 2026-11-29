@@ -1,0 +1,69 @@
+# Vendored from gpui-tray 0.1.4 (Apache-2.0, https://github.com/domenkozar/gpui-tray)
+# with one change: a `gpui-fast` backend for gpui-kit's `gpui-fast` feature,
+# which upstream does not offer yet. The root Cargo.toml `[patch.crates-io]`
+# points `gpui-tray` here. Drop this copy once upstream ships the backend.
+[package]
+name = "gpui-tray"
+version = "0.1.4"
+edition = "2024"
+license = "Apache-2.0"
+description = "Native system tray integration for GPUI"
+repository = "https://github.com/domenkozar/gpui-tray"
+publish = false
+
+[features]
+default = []
+gpui-kit = ["dep:gpui-kit-backend"]
+gpui-fast = ["dep:gpui-fast-backend"]
+menu-state = []
+
+[dependencies]
+async-channel = "2.5"
+# These packages also name their Rust library `gpui`, so use explicit aliases.
+gpui-kit-backend = { package = "gpui-pre", version = "0.3.4", default-features = false, optional = true }
+gpui-fast-backend = { package = "gpui-fast", version = "0.1.19", default-features = false, optional = true }
+log = "0.4"
+thiserror = "2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+image = { version = "0.25.8", default-features = false, features = ["png"] }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "NSButton",
+    "NSCell",
+    "NSControl",
+    "NSImage",
+    "NSMenu",
+    "NSMenuItem",
+    "NSResponder",
+    "NSStatusBar",
+    "NSStatusBarButton",
+    "NSStatusItem",
+    "NSView",
+    "objc2-core-foundation",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "NSArray",
+    "NSData",
+    "NSObject",
+    "NSString",
+] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[dev-dependencies]
+static_assertions = "1.1"
