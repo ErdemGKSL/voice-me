@@ -60,10 +60,10 @@ commit.
 `custom/tr_TR-seksi-huseyin/` is a Turkish male voice (medium quality) trained
 from scratch on about 25,000 synthetic Higgs TTS clips (Whisper-filtered), with
 `"phoneme_type": "dizge"`: it needs the Turkish G2P model below. It is still in
-training: the files are exported from an intermediate checkpoint (epoch 2000 of
-~2500) and are replaced at the same path as training goes on (update
-`SHA256SUMS` and the catalog's sizes and SHA-256 values in the same commit).
-Known at this stage: a steady background hiss that is also in the training clips.
+training: training is finished (2500 epochs) and the files are exported from
+epoch 2400, chosen by objective metrics (quality, gates and background hiss)
+over epochs 1200-2500, which are statistically indistinguishable in quality.
+Known: a faint background hiss that is also in the training clips.
 
 ## Updates
 

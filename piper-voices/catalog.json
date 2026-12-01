@@ -27,7 +27,7 @@
       "model": {
         "url": "https://raw.githubusercontent.com/ErdemGKSL/voice-me/main/piper-voices/custom/tr_TR-seksi-huseyin/model.onnx",
         "size": 63517346,
-        "sha256": "ce6493db9a07b560822ea4b2b3e0e6979524c85e49c25086f5c3191e0bed3762"
+        "sha256": "85abe5b86e070d34a29c808edafe8543a20ab4fba6d13ba8da77eb9c24651a4e"
       },
       "config": {
         "url": "https://raw.githubusercontent.com/ErdemGKSL/voice-me/main/piper-voices/custom/tr_TR-seksi-huseyin/config.json",
