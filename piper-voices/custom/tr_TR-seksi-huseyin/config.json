@@ -9,7 +9,7 @@
   "num_symbols": 256,
   "num_speakers": 1,
   "inference": {
-    "noise_scale": 0.667,
+    "noise_scale": 0.333,
     "length_scale": 1.0,
     "noise_w": 0.8
   },
